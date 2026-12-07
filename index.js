@@ -1,54 +1,71 @@
-require('dotenv').config(); // Load environment variables
+require('dotenv').config();
 const express = require('express');
-const bodyParser = require('body-parser');
-const { v4: uuidv4 } = require('uuid'); // To generate unique session IDs
 const path = require('path');
-const detectIntent = require('./dialogflow'); // Import Dialogflow function
-// Import your custom chatbot logic
-const chatbotLogic = require('./chatbot');
-
+const { v4: uuidv4 } = require('uuid');
+const { getChatbotResponse, clearSession } = require('./chatbot');
 
 const app = express();
-const PORT = process.env.PORT || 3000; // Use environment variable PORT or default to 3000
+const PORT = process.env.PORT || 3000;
 
-// Middleware to parse JSON bodies
-app.use(bodyParser.json());
+app.use(express.json({ limit: '100kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
 
-// Serve static files (like index.html) from the 'public' directory
-app.use(express.static(path.join(__dirname, 'public'))); // Ensure index.html is in the 'public' folder
+app.get('/api/health', (_req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    service: 'MindCare Chatbot (Lasha)',
+    geminiConfigured: Boolean(
+      process.env.GEMINI_API_KEY &&
+      process.env.GEMINI_API_KEY !== 'your_gemini_api_key_here'
+    ),
+  });
+});
 
-// POST endpoint to handle messages from the front-end or other services
 app.post('/message', async (req, res) => {
-  const userMessage = req.body.message; // The user's input message
-  const sessionId = uuidv4(); // Generate a unique session ID for each interaction
+  const rawMessage = req.body?.message;
+  const userMessage = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+  const sessionId = typeof req.body?.sessionId === 'string' && req.body.sessionId.trim()
+    ? req.body.sessionId.trim()
+    : uuidv4();
 
   if (!userMessage) {
-    return res.status(400).json({ error: 'Message is required' });
+    return res.status(400).json({ error: 'Message is required.' });
+  }
+
+  if (userMessage.length > 4000) {
+    return res.status(400).json({ error: 'Message is too long. Please keep it under 4,000 characters.' });
   }
 
   try {
-    console.log(`Received message: ${userMessage}`);
+    const reply = await getChatbotResponse(userMessage, sessionId);
+    return res.status(200).json({
+      fulfillmentText: reply,
+      sessionId,
+    });
+  } catch (error) {
+    console.error('Error processing message:', error?.message || error);
 
-    // First, try your custom chatbot logic
-    const chatbotResponse = await chatbotLogic(userMessage);
-    if (chatbotResponse) {
-      console.log(`Custom Chatbot Response: ${chatbotResponse}`);
-      return res.status(200).json({ fulfillmentText: chatbotResponse });
+    if (error?.code === 'MISSING_API_KEY') {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured on the server.',
+      });
     }
 
-    // If no response from custom logic, fallback to Dialogflow
-    const dialogflowResponse = await detectIntent(sessionId, userMessage);
-    console.log(`Dialogflow Response: ${dialogflowResponse.fulfillmentText}`);
-
-    return res.status(200).json(dialogflowResponse);
-
-  } catch (error) {
-    console.error('Error processing message:', error);
-    return res.status(500).json({ error: 'Error communicating with chatbot' });
+    const status = error?.status || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: 'Lasha is having trouble connecting right now. Please try again in a moment.',
+    });
   }
 });
 
-// Start the server and listen on the specified port
+app.post('/api/reset', (req, res) => {
+  const sessionId = req.body?.sessionId;
+  if (typeof sessionId === 'string' && sessionId.trim()) {
+    clearSession(sessionId.trim());
+  }
+  res.status(200).json({ ok: true });
+});
+
 app.listen(PORT, () => {
-  console.log(`Chatbot running at http://localhost:${PORT}`);
+  console.log(`MindCare Chatbot (Lasha) running at http://localhost:${PORT}`);
 });
